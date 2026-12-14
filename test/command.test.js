@@ -3,7 +3,21 @@ import assert from 'node:assert/strict'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { apply } from '../index.js'
+import { apply, resolveTailscalePath } from '../index.js'
+import { execFileSync } from 'node:child_process'
+
+/**
+ * 本机是否真的能读到 Tailscale 状态。CI 上没有 Tailscale，/remote 的条件行会是「否」；
+ * 测试按插件自己的解析逻辑判断，避免依赖开发机的 Tailscale 安装。
+ */
+function tailscaleUsable() {
+  try {
+    execFileSync(resolveTailscalePath(''), ['status', '--json'], { stdio: 'ignore', timeout: 5000, windowsHide: true })
+    return true
+  } catch {
+    return false
+  }
+}
 
 /**
  * 最小 fake ctx：执行 effect 生成器、收集命令、记录 RPC 频道，并模拟
@@ -85,7 +99,7 @@ test('/remote renders the login link and the RPC channel registers', withHome(as
   const result = await command.handler({ rawInput: '' })
   assert.equal(result.kind, 'success')
   assert.match(result.text, /https:\/\/host\.tail1234\.ts\.net\/\?token=test-token/)
-  assert.match(result.text, /Tailscale 运行: 是/)
+  assert.match(result.text, tailscaleUsable() ? /Tailscale 运行: 是/ : /Tailscale 运行: 否/)
   assert.doesNotMatch(result.text, /信任栅栏未包含/)
 }))
 
