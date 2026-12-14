@@ -9,7 +9,9 @@
  * 设计边界：
  * - 网页服务仍只绑 loopback；外部入口只有 Tailscale（WireGuard，仅 tailnet）。
  * - 链接与二维码含登录 token，等同凭证，只在本人设备上使用。
- * - 不修改 DSH 认证实现；trustedHosts 由 cordis.patch.yml 注入（见 README）。
+ * - 不修改 DSH 认证实现：token 取自 token 认证插件经 `webserver/entry-url` 贡献的
+ *   入口 URL（0.2.2-rc.2 起由 @deepseek-ai/dsh-host-authentication-token 生成），
+ *   trustedHosts 由 cordis.patch.yml 注入（见 README）。
  */
 import { execFile, execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
@@ -17,8 +19,9 @@ import { join } from 'node:path'
 import qrcode from './lib/vendor/qrcode.mjs'
 
 export const name = 'dsh-plugin-remote-access'
-export const VERSION = '0.4.2'
-export const inject = ['commands', 'webServer', 'connection']
+export const VERSION = '0.4.3'
+// connection.admit 内部经 associate 访问 connection.authentication，调用方必须同时注入该子服务。
+export const inject = ['commands', 'webServer', 'connection', 'connection.authentication']
 export const RPC_CHANNEL = '/dsh-remote-access'
 
 export const DEFAULTS = {
@@ -69,16 +72,27 @@ export function derivePublicUrl(status) {
   return 'https://' + dnsName.replace(/\.+$/, '') + '/'
 }
 
-/** 用宿主给出的 authenticatedUrl 里的 token 拼出 tailnet 可用的登录链接。 */
-export function buildLoginLink(publicUrl, authUrl) {
-  const root = String(publicUrl || '').replace(/\/+$/, '') + '/'
-  try {
-    const token = new URL(authUrl).searchParams.get('token')
-    if (!token) return root
-    return root + '?token=' + encodeURIComponent(token)
-  } catch {
-    return root
+/** 从宿主公布的入口 URL 列表里取出本进程登录 token（无 token 返回空串）。 */
+export function tokenFromEntries(entries) {
+  if (!Array.isArray(entries)) return ''
+  const tokenOf = (entry) => {
+    try {
+      const url = new URL(String(entry?.url ?? ''))
+      return url.searchParams.get('token') ?? ''
+    } catch {
+      return ''
+    }
   }
+  const preferred = entries.find((entry) => entry && entry.label === 'dsh web')
+  return tokenOf(preferred) || entries.map(tokenOf).find((value) => value.length > 0) || ''
+}
+
+/** 用进程登录 token 拼出 tailnet 可用的登录链接；token 尚未产生时退化为裸地址。 */
+export function buildLoginLink(publicUrl, token) {
+  const root = String(publicUrl || '').replace(/\/+$/, '') + '/'
+  const secret = typeof token === 'string' ? token : ''
+  if (secret.length === 0) return root
+  return root + '?token=' + encodeURIComponent(secret)
 }
 
 /** 登录链接的二维码（内联 SVG）；失败时返回空串，设置页会隐藏图片。 */
@@ -135,26 +149,34 @@ export function parseServeStatus(text, appPort) {
   }
 }
 
-/** 自检：connection 的 trustedHosts 是否包含公网主机名。 */
-export function trustHint(connection, publicUrl) {
+/**
+ * 浏览器信任栅栏是否接受该 authority。0.2.2-rc.2 起 connection 不再暴露
+ * trustedHosts，改为用 `connection.admit` 的 Host 栅栏探测：带该 Host 的空请求
+ * 若被栅栏拒绝返回 403，能通过栅栏则进入凭据校验（无 cookie 时为 401/503）。
+ * @returns {boolean}
+ */
+export function isTrustedHost(connection, host) {
+  if (typeof host !== 'string' || host.length === 0) return false
   try {
-    const host = new URL(publicUrl).hostname
-    const trusted = Array.isArray(connection?.trustedHosts) ? connection.trustedHosts : []
-    const covered = trusted.some((entry) => String(entry).split(':')[0].toLowerCase() === host.toLowerCase())
-    if (covered) return ''
-    return '提示：connection.trustedHosts 未包含 ' + host + '，远程页面会被 403 拒绝；在 profile 的 cordis.patch.yml 里补上（见 README）。'
-  } catch {
-    return ''
-  }
-}
-
-function isTrustedHost(connection, host) {
-  if (!host) return false
-  try {
+    if (connection && typeof connection.admit === 'function') {
+      const admission = connection.admit({ headers: { host } })
+      return admission !== undefined && admission.rejection !== 403
+    }
     const trusted = Array.isArray(connection?.trustedHosts) ? connection.trustedHosts : []
     return trusted.some((entry) => String(entry).split(':')[0].toLowerCase() === host.toLowerCase())
   } catch {
     return false
+  }
+}
+
+/** 自检：浏览器信任栅栏是否包含公网主机名。 */
+export function trustHint(connection, publicUrl) {
+  try {
+    const host = new URL(publicUrl).hostname
+    if (isTrustedHost(connection, host)) return ''
+    return '提示：浏览器信任栅栏未包含 ' + host + '，远程页面会被 403 拒绝；在 profile 的 cordis.patch.yml 里把该主机名加入 connection.trustedHosts（或设置 DSH_REMOTE_TRUSTED_HOSTS）。'
+  } catch {
+    return ''
   }
 }
 
@@ -265,68 +287,19 @@ function writeBootstrapFile(link, log) {
   }
 }
 
-// ---- Fallback Connection-RPC transport (used when connection.rpc.handle is unavailable) ----
-
-function sendRpcResponse(res, rpcId, result) {
-  const body = JSON.stringify({ type: 'server-response', rpcId, result })
-  res.statusCode = 200
-  res.setHeader('content-type', 'application/json; charset=utf-8')
-  res.setHeader('cache-control', 'no-store')
-  res.end(body)
-}
+// ---- Connection RPC transport ----
 
 function rpcFailure(code, message) {
   return { ok: false, error: { code, message, details: {} } }
 }
 
-function readJsonBody(req, limit) {
-  return new Promise((resolve) => {
-    let size = 0
-    let settled = false
-    const chunks = []
-    const finish = (result) => {
-      if (settled) return
-      settled = true
-      resolve(result)
-    }
-    try {
-      req.on('data', (chunk) => {
-        if (settled) return
-        size += chunk.length
-        if (size > limit) {
-          finish({ ok: false, status: 413, message: 'request body too large' })
-          try { req.destroy() } catch {}
-          return
-        }
-        chunks.push(chunk)
-      })
-      req.on('end', () => {
-        if (settled) return
-        if (size === 0) { finish({ ok: false, status: 400, message: 'empty request body' }); return }
-        try { finish({ ok: true, value: JSON.parse(Buffer.concat(chunks).toString('utf8')) }) }
-        catch { finish({ ok: false, status: 400, message: 'body is not JSON' }) }
-      })
-      req.on('error', () => finish({ ok: false, status: 400, message: 'request stream failed' }))
-    } catch {
-      finish({ ok: false, status: 400, message: 'request stream failed' })
-    }
-  })
-}
-
-function endpointFromUrl(channel, pathname) {
-  const prefix = channel + '/'
-  if (typeof pathname !== 'string' || !pathname.startsWith(prefix)) return undefined
-  const endpoint = pathname.slice(prefix.length)
-  if (!/^[A-Za-z0-9_~.-]+(?:\/[A-Za-z0-9_~.-]+)*$/.test(endpoint)) return undefined
-  return endpoint
-}
-
 /**
- * Register the RPC channel. Preferred: connection.rpc.handle. Fallback: a webServer
- * prefix route reusing connection.requestRejection and the official unary envelope.
- * @returns {{mode: 'channel'|'route'|'failed', dispose: () => void}}
+ * 注册带认证的插件 RPC 频道。0.2.2-rc.2 起浏览器传输由
+ * `connection.rpc.handle` 承担，它注册的 prefix 路由自带 Host/Origin 与凭据
+ * 栅栏，因此不再需要 webServer 路由回退，也不再使用已移除的 requestRejection。
+ * @returns {{mode: 'channel'|'failed', dispose: () => void}}
  */
-function installRpc(ctx, connection, webServer, channel, handler, log) {
+function installRpc(connection, channel, handler, log) {
   try {
     const rpc = connection && connection.rpc
     if (rpc && typeof rpc.handle === 'function') {
@@ -337,83 +310,92 @@ function installRpc(ctx, connection, webServer, channel, handler, log) {
         dispose: () => { try { if (typeof registration === 'function') Promise.resolve(registration()).catch(() => {}) } catch {} },
       }
     }
-    log('connection.rpc.handle unavailable; using webServer route fallback')
+    log('connection.rpc.handle unavailable; RPC channel not registered')
   } catch (error) {
-    log('connection.rpc.handle failed; using webServer route fallback: ' + (error?.message ?? error))
+    log('connection.rpc.handle failed: ' + (error?.message ?? error))
   }
+  return { mode: 'failed', dispose: () => {} }
+}
+
+/** 读取当前 Web UI 监听端口；尚未开始监听时返回 0。 */
+export function resolveAppPort(webServer) {
+  const port = Number(webServer?.port)
+  if (Number.isFinite(port) && port > 0) return port
   try {
-    const dispose = webServer.register({
-      kind: 'prefix',
-      path: channel,
-      handler: async (req, res) => {
-        try {
-          let rejection
-          try {
-            rejection = typeof connection.requestRejection === 'function' ? connection.requestRejection(req) : 403
-          } catch {
-            rejection = 403
-          }
-          if (rejection !== undefined && rejection !== null) {
-            res.statusCode = rejection
-            res.setHeader('cache-control', 'no-store')
-            res.end(rejection === 401 ? 'unauthorized' : 'forbidden')
-            return
-          }
-          let pathname = '/'
-          try { pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname } catch {}
-          const endpoint = endpointFromUrl(channel, pathname)
-          if (endpoint === undefined) { res.statusCode = 404; res.end('not found'); return }
-          if (req.method !== 'POST') { res.statusCode = 405; res.setHeader('allow', 'POST'); res.end(); return }
-          const contentType = String(req.headers['content-type'] ?? '').split(';', 1)[0].trim().toLowerCase()
-          if (contentType !== 'application/json') { res.statusCode = 415; res.end('content type must be application/json'); return }
-          const body = await readJsonBody(req, 1024 * 1024)
-          if (!body.ok) { res.statusCode = body.status; res.end(body.message); return }
-          const message = body.value
-          if (!message || typeof message !== 'object' || message.type !== 'client-request'
-            || typeof message.rpcId !== 'string' || typeof message.method !== 'string') {
-            res.statusCode = 400
-            res.end('invalid client-request message')
-            return
-          }
-          if (message.method !== endpoint) {
-            sendRpcResponse(res, message.rpcId, rpcFailure('gateway/bad-request', 'method does not match endpoint'))
-            return
-          }
-          let result
-          try {
-            result = await handler(endpoint, message.payload === undefined ? null : message.payload)
-          } catch (error) {
-            result = rpcFailure('internal-error', String(error?.message ?? error))
-          }
-          if (!res.writableEnded) sendRpcResponse(res, message.rpcId, result)
-        } catch {
-          if (!res.writableEnded) { res.statusCode = 500; res.end('handler failure') }
-        }
-      },
-    })
-    log('rpc channel registered via webServer route fallback')
-    return { mode: 'route', dispose: () => { try { if (typeof dispose === 'function') dispose() } catch {} } }
-  } catch (error) {
-    log('rpc route fallback failed: ' + (error?.message ?? error))
-    return { mode: 'failed', dispose: () => {} }
-  }
+    const origin = webServer?.getOrigin?.()
+    if (typeof origin === 'string') {
+      const parsed = new URL(origin)
+      if (parsed.port) return Number(parsed.port)
+    }
+  } catch {}
+  return 0
 }
 
 export function apply(ctx, rawConfig) {
   const config = effectiveConfig(rawConfig)
   const log = (text) => console.log('[remote-access] ' + text)
+  /**
+   * 本进程登录 token；由 token 认证插件在组合就绪后经 `webserver/entry-url`
+   * 公布，激活阶段尚不存在。未拿到前链接退化为裸地址，端到端验证会如实失败。
+   */
+  let loginToken = ''
+  let lastBootstrapLink = ''
   ctx.effect(function* () {
     const webServer = ctx.webServer
     const connection = ctx.connection
-    const appPort = webServer.port
+    const appPort = resolveAppPort(webServer)
     const tailscalePath = resolveTailscalePath(config.tailscalePath)
 
     const initialStatus = readTailscaleStatus(tailscalePath, config.statusTimeoutMs)
     const publicUrl = () => config.publicUrl || derivePublicUrl(initialStatus)
-    const link = () => buildLoginLink(publicUrl(), connection.authenticatedUrl('http://127.0.0.1:' + appPort))
+    const link = () => buildLoginLink(publicUrl(), loginToken)
 
-    writeBootstrapFile(link(), log)
-    log('login link written to $DSH_HOME/remote-access/url.txt (port ' + appPort + ')')
+    /**
+     * `webserver/entry-url` 是同步收集事件：监听方把入口 URL 追加到数组。
+     * 主动放一次空列表即可让 token 认证插件现算入口 URL，不必依赖启动时的
+     * 那一次广播（插件行可能晚于广播激活）。
+     */
+    const captureToken = () => {
+      if (loginToken.length > 0) return loginToken
+      try {
+        const entries = []
+        ctx.emit(webServer, 'webserver/entry-url', 'http://127.0.0.1:' + appPort, entries)
+        const token = tokenFromEntries(entries)
+        if (token.length > 0) {
+          loginToken = token
+          log('login token captured from the webserver entry URL')
+        }
+      } catch (error) {
+        log('entry URL collection failed: ' + (error?.message ?? error))
+      }
+      return loginToken
+    }
+
+    /** 拿到 token 后（以及宿主状态变化后）把登录链接写入引导文件。 */
+    const writeBootstrap = () => {
+      if (loginToken.length === 0) return
+      const current = link()
+      if (current === lastBootstrapLink) return
+      lastBootstrapLink = current
+      writeBootstrapFile(current, log)
+    }
+    if (typeof ctx.on === 'function') {
+      yield ctx.on('webserver/entry-url', (_baseUrl, entries) => {
+        if (loginToken.length > 0) return
+        // 监听顺序不保证：本行可能先于 token 认证插件注册，同步读到的列表还是空的。
+        // 等本次同步广播结束后再读，列表此时已被所有监听方填满。
+        queueMicrotask(() => {
+          const token = tokenFromEntries(entries)
+          if (token.length === 0 || token === loginToken) return
+          loginToken = token
+          log('login token captured from the webserver entry URL')
+          writeBootstrap()
+        })
+      })
+    }
+    captureToken()
+    writeBootstrap()
+    log('web UI port ' + appPort + '; login link is written to $DSH_HOME/remote-access/url.txt once the token is published')
 
     let serving = config.serve
     const enable = async () => {
@@ -440,7 +422,9 @@ export function apply(ctx, rawConfig) {
       const freshPublicUrl = config.publicUrl || derivePublicUrl(tsStatus)
       const host = (() => { try { return new URL(freshPublicUrl).hostname } catch { return dnsName } })()
       const serveStatus = parseServeStatus(readServeStatusText(tailscalePath, config.statusTimeoutMs), appPort)
-      const linkText = buildLoginLink(freshPublicUrl, connection.authenticatedUrl('http://127.0.0.1:' + appPort))
+      captureToken()
+      const linkText = buildLoginLink(freshPublicUrl, loginToken)
+      writeBootstrap()
       const hint = trustHint(connection, freshPublicUrl)
       const baseChecks = {
         webui: true,
@@ -489,7 +473,7 @@ export function apply(ctx, rawConfig) {
       return rpcFailure('not-found', 'unknown endpoint: ' + String(endpoint))
     }
 
-    const rpc = installRpc(ctx, connection, webServer, RPC_CHANNEL, handleRpc, log)
+    const rpc = installRpc(connection, RPC_CHANNEL, handleRpc, log)
     if (rpc.mode !== 'failed') yield () => rpc.dispose()
 
     // ---- /remote command ----

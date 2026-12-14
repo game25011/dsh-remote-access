@@ -1,11 +1,40 @@
 # Changelog
 
-## Unreleased
+## 0.4.3 — 2026-12-14
 
-- README: add real-device screenshots (settings preflight checklist, phone viewport over the
-  tailnet), a "Why this one" section stating what this plugin does differently, and a long-term
-  maintenance and compatibility commitment.
-- Re-state authorship as human-led, AI-assisted in README and AI-DISCLOSURE.
+Compatibility release for DSH **0.3.0-rc.1**: the goal of this version is to keep the plugin
+usable after the host upgrade. No user-facing feature was added.
+
+- `connection` service migration (upgrade guides `v0.2.2-rc.2/connection-page-peer` and
+  `v0.2.1-alpha.1/web-listener-trust-config`):
+  - The login token is now taken from the authenticated entry URL the Host publishes on
+    `webserver/entry-url` (contributed by `@deepseek-ai/dsh-host-authentication-token`),
+    replacing the removed `connection.authenticatedUrl`. The plugin actively collects the
+    entry URL when it needs the token, so row activation order does not matter; before the
+    token exists the link degrades to a token-less address and the end-to-end check fails
+    honestly instead of showing a fake ready state.
+  - The trusted-host self-check probes the browser fence through `connection.admit` (a
+    loopback/trusted Host returns 401, a fence refusal returns 403), because
+    `connection.trustedHosts` is no longer exposed to plugins. The plugin also injects
+    `connection.authentication`, which `admit` needs.
+  - The `webServer` prefix-route fallback RPC transport (built on the removed
+    `connection.requestRejection`) is deleted; the settings RPC channel always registers
+    through `connection.rpc.handle`.
+  - The bundle patch merges `--trusted-host` authorities (`ctx.webStartup.trustedHosts`) with
+    `DSH_REMOTE_TRUSTED_HOSTS` when it overrides `connection.config.trustedHosts`.
+- `engines.dsh` is now `^0.3.0-rc.1`; the 0.2.x contract this plugin used no longer exists, so
+  no dual-generation claim is made. `dsh-plugin.json` and the client bundle version follow.
+- Docs (previously unreleased): README now carries real-device screenshots (settings preflight
+  checklist, phone viewport over the tailnet), a "Why this one" section stating what this plugin
+  does differently, and a long-term maintenance and compatibility commitment. Authorship is
+  re-stated as human-led, AI-assisted in README and AI-DISCLOSURE.
+- Verified on DSH 0.3.0-rc.1: 21 unit tests; scratch `base + web-app` profiles (row active,
+  settings page checklist + link + QR, RPC status payload with the process token, no console
+  exceptions); a full desktop-minus-desktop-host composition (row active among 23 bundles,
+  plugin page shows "0.4.3 / 运行中", settings page all green); and a real-Tailscale profile
+  (trust fence accepts the MagicDNS name; without a Serve mapping the page correctly stays
+  not-ready). The real tailnet end-to-end run remains the user-side manual step — see
+  docs/TEST-REPORT.md.
 
 ## 0.4.2 — 2026-11-16
 

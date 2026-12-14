@@ -7,11 +7,23 @@ import {
   buildQrSvg,
   derivePublicUrl,
   effectiveConfig,
+  isTrustedHost,
   parseServeStatus,
+  resolveAppPort,
   statusPayload,
+  tokenFromEntries,
   trustHint,
   verifyRemote,
 } from '../index.js'
+
+/** 只实现 connection.admit 的桩：401 = 已过 Host 栅栏但无凭据，403 = 被栅栏拒绝。 */
+function fakeConnection(admission) {
+  return { admit: () => admission }
+}
+
+test('VERSION is the released patch version', () => {
+  assert.equal(VERSION, '0.4.3')
+})
 
 test('effectiveConfig merges defaults and coerces values', () => {
   const config = effectiveConfig({ servePort: '8443', serve: 'no', publicUrl: ' https://x/ ' })
@@ -29,20 +41,53 @@ test('derivePublicUrl reads the MagicDNS name', () => {
   assert.equal(derivePublicUrl(undefined), '')
 })
 
-test('buildLoginLink keeps the token and trims slashes', () => {
-  const link = buildLoginLink('https://h.ts.net/', 'http://127.0.0.1:8080/?token=abc')
-  assert.equal(link, 'https://h.ts.net/?token=abc')
-  assert.equal(buildLoginLink('https://h.ts.net', 'http://127.0.0.1:1/'), 'https://h.ts.net/')
-  assert.equal(buildLoginLink('', 'http://127.0.0.1:1/?token=x'), '/?token=x')
+test('tokenFromEntries reads the process token from the contributed entry URL', () => {
+  assert.equal(tokenFromEntries([
+    { label: 'other', url: 'http://127.0.0.1:1/' },
+    { label: 'dsh web', url: 'http://127.0.0.1:1/?token=abc', open: true },
+  ]), 'abc')
+  // falls back to any entry carrying a token when the preferred label is absent
+  assert.equal(tokenFromEntries([
+    { label: 'custom', url: 'http://127.0.0.1:1/?token=xyz' },
+  ]), 'xyz')
+  assert.equal(tokenFromEntries([{ label: 'dsh web', url: 'not a url' }]), '')
+  assert.equal(tokenFromEntries([]), '')
+  assert.equal(tokenFromEntries(undefined), '')
 })
 
-test('trustHint reports missing trusted hosts', () => {
-  const missing = trustHint({ trustedHosts: [] }, 'https://h.ts.net/')
-  assert.match(missing, /h\.ts\.net/)
-  assert.equal(trustHint({ trustedHosts: ['h.ts.net'] }, 'https://h.ts.net/'), '')
-  assert.equal(trustHint({ trustedHosts: ['h.ts.net:8443'] }, 'https://h.ts.net/'), '')
-  assert.equal(trustHint({}, 'not a url'), '')
+test('buildLoginLink keeps the token and trims slashes', () => {
+  assert.equal(buildLoginLink('https://h.ts.net/', 'abc'), 'https://h.ts.net/?token=abc')
+  assert.equal(buildLoginLink('https://h.ts.net', 'a b'), 'https://h.ts.net/?token=a%20b')
+  assert.equal(buildLoginLink('https://h.ts.net', ''), 'https://h.ts.net/')
+  assert.equal(buildLoginLink('', 'x'), '/?token=x')
 })
+
+test('trustHint probes the browser fence with connection.admit', () => {
+  const trusted = fakeConnection({ rejection: 401 })
+  const untrusted = fakeConnection({ rejection: 403 })
+  assert.equal(trustHint(trusted, 'https://h.ts.net/'), '')
+  assert.match(trustHint(untrusted, 'https://h.ts.net/'), /h\.ts\.net/)
+  assert.match(trustHint(untrusted, 'https://h.ts.net/'), /403/)
+  // an admitted Peer (unreachable with an empty request) also counts as trusted
+  assert.equal(isTrustedHost(fakeConnection({ peer: { id: 'p' } }), 'h.ts.net'), true)
+  assert.equal(isTrustedHost(untrusted, 'h.ts.net'), false)
+  assert.equal(isTrustedHost(untrusted, ''), false)
+  assert.equal(trustHint(trusted, 'not a url'), '')
+})
+
+test('trustHint keeps the legacy trustedHosts shape working', () => {
+  assert.equal(trustHint({ trustedHosts: ['h.ts.net'] }, 'https://h.ts.net/'), '')
+  assert.match(trustHint({ trustedHosts: [] }, 'https://h.ts.net/'), /h\.ts\.net/)
+})
+
+test('resolveAppPort reads webServer.port with a getOrigin fallback', () => {
+  assert.equal(resolveAppPort({ port: 12345 }), 12345)
+  assert.equal(resolveAppPort({ getOrigin: () => 'http://127.0.0.1:3080' }), 3080)
+  assert.equal(resolveAppPort({ port: 0, getOrigin: () => 'http://127.0.0.1:3080/' }), 3080)
+  assert.equal(resolveAppPort({}), 0)
+  assert.equal(resolveAppPort(undefined), 0)
+})
+
 test('buildQrSvg renders an SVG for a login link', () => {
   const svg = buildQrSvg('https://host.tail1234.ts.net/?token=abc')
   assert.match(svg, /^<svg/)
@@ -90,6 +135,7 @@ test('parseServeStatus reads the tailnet mapping', () => {
   assert.equal(parseServeStatus(text, 58987).mapped, false)
   assert.deepEqual(parseServeStatus('No serve config', 64277), { mapped: false, https: false, host: '' })
 })
+
 test('verifyRemote performs the real token exchange and WebUI load', async () => {
   const calls = []
   const fakeFetch = async (url, init) => {
@@ -118,5 +164,6 @@ test('verifyRemote reports a failed token exchange', async () => {
   const fakeFetch = async () => ({ status: 401, headers: { getSetCookie: () => [], get: () => null } })
   const result = await verifyRemote({ publicUrl: 'https://h.tail.ts.net/', tokenUrl: 'https://h.tail.ts.net/?token=bad' }, fakeFetch)
   assert.equal(result.ok, false)
+  assert.equal(result.steps.tokenExchange, false)
   assert.match(result.reason, /401/)
 })
