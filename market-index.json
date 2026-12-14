@@ -38,7 +38,7 @@
           "source": {
             "type": "git",
             "url": "https://github.com/game25011/dsh-remote-access",
-            "commit": "e50ec31"
+            "commit": "e50ec315e5556d878d2e8a418ebdd5539b7fc69d"
           },
           "engines": { "dsh": ">=0.2.2-rc.0 <0.3.0" }
         },
@@ -48,7 +48,7 @@
           "source": {
             "type": "git",
             "url": "https://github.com/game25011/dsh-remote-access",
-            "commit": "d69d400"
+            "commit": "d69d4005aedf11ae88f4d7980d4a7fb0c886f332"
           },
           "engines": { "dsh": "^0.3.0-rc.1" }
         }
