@@ -41,6 +41,16 @@
             "commit": "e50ec31"
           },
           "engines": { "dsh": ">=0.2.2-rc.0 <0.3.0" }
+        },
+        {
+          "version": "0.4.3",
+          "publishTimestamp": 1797230370,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/game25011/dsh-remote-access",
+            "commit": "d69d400"
+          },
+          "engines": { "dsh": "^0.3.0-rc.1" }
         }
       ]
     }
