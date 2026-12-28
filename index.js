@@ -19,7 +19,7 @@ import { join } from 'node:path'
 import qrcode from './lib/vendor/qrcode.mjs'
 
 export const name = 'dsh-plugin-remote-access'
-export const VERSION = '0.4.3'
+export const VERSION = '0.4.4'
 // connection.admit 内部经 associate 访问 connection.authentication，调用方必须同时注入该子服务。
 export const inject = ['commands', 'webServer', 'connection', 'connection.authentication']
 export const RPC_CHANNEL = '/dsh-remote-access'

@@ -22,7 +22,7 @@ function fakeConnection(admission) {
 }
 
 test('VERSION is the released patch version', () => {
-  assert.equal(VERSION, '0.4.3')
+  assert.equal(VERSION, '0.4.4')
 })
 
 test('effectiveConfig merges defaults and coerces values', () => {

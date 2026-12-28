@@ -42,7 +42,7 @@ Most remote plugins add a door of their own: an extra listening port, a relay, a
 2. **The Tailscale link is up on both ends** — Tailscale installed and logged in on the PC and on the phone/tablet, both nodes online in the same tailnet, and the tailnet hostname added to `connection.trustedHosts` (see below).
 3. **The personal PC can stay powered on and awake** — the PC is the server: if it shuts down, sleeps, or the DSH app exits, the remote entry stops working.
 
-Also required: DSH `^0.3.0-rc.1` (host services `webServer`, `connection`, `commands`; the token plugin publishes the entry URL), and **HTTPS Certificates enabled** for the tailnet (Tailscale admin → DNS → HTTPS Certificates) when using `--https=443`.
+Also required: DSH `^0.4.0-rc.1` (host services `webServer`, `connection`, `commands`; the token plugin publishes the entry URL), and **HTTPS Certificates enabled** for the tailnet (Tailscale admin → DNS → HTTPS Certificates) when using `--https=443`. Verified against DSH 0.4.0-rc.1 on 2026-12-28.
 
 If any prerequisite is missing, `/remote` and the settings page show a readable error instead of failing silently.
 
@@ -184,7 +184,7 @@ MIT — see [LICENSE](LICENSE).
 2. **Tailscale 链路打通**（PC 与手机/平板都安装并登录 Tailscale、同 tailnet 在线，且 tailnet 主机名已加入 `connection.trustedHosts`）；
 3. **个人 PC 可保持开机与唤醒**（PC 是服务端，关机/睡眠/DSH 退出后远程入口即失效）。
 
-安装：`dsh plugin --profile <profile> add @game25011/dsh-remote-access`，然后重启 DSH。需要 DSH `^0.3.0-rc.1`；0.2.x 的 `connection.authenticatedUrl` 契约已移除，本版本不再兼容 0.2.x。
+安装：`dsh plugin --profile <profile> add @game25011/dsh-remote-access`，然后重启 DSH。需要 DSH `^0.4.0-rc.1`（2026-12-28 在 0.4.0-rc.1 复验）；0.2.x 的 `connection.authenticatedUrl` 契约已移除。
 
 必需配置：把 tailnet 主机名加进信任栅栏——设 `DSH_REMOTE_TRUSTED_HOSTS=host.tailnet.ts.net`，或在 profile patch 里覆盖 `connection.config.trustedHosts`。
 

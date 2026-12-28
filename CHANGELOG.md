@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.4 — 2026-12-28
+
+Compatibility release for DSH **0.4.0-rc.1**. No user-facing feature was added.
+
+- `engines.dsh` changed from `^0.3.0-rc.1` to `^0.4.0-rc.1`. The 0.4 upgrade guides were checked against the plugin's surfaces (`webServer`, `connection.admit`, `connection.authentication`, `webserver/entry-url`, `connection.rpc.handle`, commands); none were removed or renamed.
+- Verified on DSH 0.4.0-rc.1: scratch Web host with `serve: false` and a harmless `tailscalePath` stub started with no diagnostics, the Settings → 远程操控（Tailscale） page rendered all checks, and console errors were 0; unit tests `node --test test/core.test.js test/command.test.js test/client.test.js` passed 21/21. In the desktop profile the reloaded plugin is active and re-created the real Serve mapping (443 → current Web port, verified with `tailscale serve status`).
+- Host and client `VERSION` constants updated to 0.4.4.
+
 ## 0.4.3 — 2026-12-14
 
 Compatibility release for DSH **0.3.0-rc.1**: the goal of this version is to keep the plugin
